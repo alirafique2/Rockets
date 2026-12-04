@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flame Trench Sizing Estimator</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--mut:#6b6a64;--line:#dcdad2;--acc:#c2410c;--plume:#f59e0b;--wall:#334155;--gnd:#a8a29e}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--card:#1e2126;--ink:#ecebe6;--mut:#9a9890;--line:#33373d;--acc:#fb923c;--plume:#fbbf24;--wall:#94a3b8;--gnd:#57534e}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}p.sub{color:var(--mut);margin:0 0 18px}
+.grid{display:grid;grid-template-columns:300px 1fr;gap:16px}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 10px}
+label{display:block;font-size:13px;margin:9px 0 3px;color:var(--mut)}
+input,select{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);font:inherit}
+.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.k{border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+.k b{display:block;font-size:19px;font-variant-numeric:tabular-nums}.k span{font-size:12px;color:var(--mut)}
+.k.hl b{color:var(--acc)}
+.svgwrap{overflow-x:auto}svg{width:100%;height:auto;min-width:520px;display:block}
+.note{font-size:12px;color:var(--mut);margin-top:10px}
+.stack>*+*{margin-top:14px}
+.adv{font-size:14px}.adv li{margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Flame Trench Sizing Estimator</h1>
+<p class="sub">Plume length and fuel type in, trench and deflector dimensions plus load indicators out.</p>
+<div class="grid">
+<div class="card">
+<h2>Inputs</h2>
+<label>Fuel / propellant</label>
+<select id="fuel">
+<option value="kero">Kerosene / LOX</option>
+<option value="meth">Methane / LOX</option>
+<option value="hyd">Hydrogen / LOX</option>
+<option value="sol">Solid (APCP)</option>
+<option value="hyp">Hypergolic (N2O4 / UDMH)</option>
+</select>
+<label>Total thrust (kN)</label><input id="F" type="number" value="1000" step="any" min="1">
+<label>Number of engines / nozzles</label><input id="N" type="number" value="1" step="1" min="1">
+<label>Nozzle exit diameter, each (m)</label><input id="De" type="number" value="1.2" step="any" min="0.05">
+<label>Plume length (m), blank = estimate</label><input id="Lp" type="number" step="any" min="0" placeholder="auto from fuel and exit dia.">
+<label>Nozzle exit height above pad (m)</label><input id="hE" type="number" value="3" step="any" min="0">
+<label>Exit to deflector apex (m), blank = auto</label><input id="hs" type="number" step="any" min="0" placeholder="auto: 6 x effective exit dia.">
+<label>Deflector ramp angle (deg)</label><input id="th" type="number" value="30" step="1" min="10" max="60">
+</div>
+<div class="stack">
+<div class="card"><h2>Results</h2><div class="out" id="out"></div>
+<ul class="adv" id="adv"></ul>
+<div class="note">Rule-of-thumb, order-of-magnitude estimates: constant-property turbulent jet decay, typical fuel presets, no acoustic or thermal transient analysis. Real pad design needs CFD, acoustic and structural analysis.</div></div>
+<div class="card"><h2>Side view (to scale)</h2><div class="svgwrap"><svg id="sv" viewBox="0 0 900 340"></svg></div></div>
+</div>
+</div>
+</main>
+<script>
+const g0=9.80665;
+// Isp(sl) s, stagnation gas temp K, core length in effective exit diameters, notes
+const FUEL={
+ kero:{isp:282,T:3000,K:18,n:'Sooty, radiant plume. Heavy radiative heating; expect soot and unburned fuel deposits.'},
+ meth:{isp:330,T:2900,K:18,n:'Cleaner than kerosene; still strongly radiant. Methane-rich pooling in the trench is a flame-out hazard.'},
+ hyd:{isp:366,T:2700,K:14,n:'Low radiance but very hot and hard to see. Hydrogen can burn on the pad after shutdown; plan igniters or purge.'},
+ sol:{isp:242,T:3000,K:22,n:'Particle-laden (alumina) exhaust: abrasive and erosive, plus HCl. Longer plume; refractory erosion dominates.'},
+ hyp:{isp:290,T:2900,K:16,n:'Toxic exhaust and propellant residues. Plan for containment and wash-down of the trench.'}
+};
+const fmt=(x,d=3)=>isFinite(x)?(Math.abs(x)>=1000?x.toFixed(0):x.toPrecision(d)):'-';
+function calc(){
+ const f=FUEL[document.getElementById('fuel').value];
+ const v=id=>document.getElementById(id).value, F=+v('F')*1e3, N=Math.max(1,Math.round(+v('N'))), De=+v('De');
+ const hE=+v('hE'), th=+v('th')*Math.PI/180;
+ const Deq=De*Math.sqrt(N), Aex=N*Math.PI*De*De/4;
+ const Lcore=f.K*Deq, Lp=v('Lp')!==''?+v('Lp'):Lcore;
+ const h=v('hs')!==''?+v('hs'):6*Deq;
+ const ve=f.isp*g0, mdot=F/ve, qe=F/Aex; // exit momentum flux = dynamic pressure scale
+ const ratio=Math.min(1,Lp/h), qi=qe*ratio*ratio, Ti=300+(f.T-300)*Math.min(1,Lp/h);
+ const span=Deq*1.3*(N>1?1.15:1), W=Math.max(1.6*span,2.2*Deq);
+ const Hd=0.35*W, rampL=Hd/Math.tan(th);
+ const depthApex=Math.max(h-hE,0.5*Deq), floor=depthApex+Hd;
+ const Ltr=Math.max(Lp-h,0)+2*W+rampL;
+ const dlo=1*mdot, dhi=3*mdot;
+ const tier=Ti>2000?'Refractory/ceramic lining or ablative panels, water-cooled deflector':Ti>1300?'High-alumina refractory concrete with water deluge':'Standard heat-resistant concrete with water deluge';
+ const items=[['Plume length',Lp,'m',1],['Standoff (exit to apex)',h,'m',0],['Trench width',W,'m',1],['Trench length',Ltr,'m',1],
+ ['Trench depth (floor)',floor,'m',1],['Deflector height',Hd,'m',0],['Deflector ramp length',rampL,'m',0],
+ ['Effective exit dia.',Deq,'m',0],['Mass flow',mdot,'kg/s',0],['Impingement dyn. pressure',qi/1e3,'kPa',0],
+ ['Indicative gas temp at apex',Ti,'K',0],['Deluge water (rule of thumb)',dlo/1000*60+'-'+(dhi/1000*60).toFixed(0)+'*','',0]];
+ items[11][1]=NaN;
+ document.getElementById('out').innerHTML=items.map(([l,x,u,hl],i)=>{
+  const val=i===11?`${fmt(dlo/1000,2)}-${fmt(dhi/1000,2)} <small style="font-size:12px;font-weight:400">m&sup3;/s</small>`:`${fmt(x)} <small style="font-size:12px;font-weight:400">${u}</small>`;
+  return `<div class="k${hl?' hl':''}"><b>${val}</b><span>${l}</span></div>`}).join('');
+ const adv=[`Suggested lining: ${tier}.`,f.n];
+ if(Lp>h*1.0) adv.push(`Plume core (${fmt(Lp,3)} m) reaches past the apex (${fmt(h,3)} m): the deflector sees near-full core conditions. Increase standoff or accept a sacrificial/cooled deflector.`);
+ else adv.push(`Standoff exceeds core length, so the deflector sees a decayed jet (about ${fmt(Lp/h*100,2)}% of core velocity scale).`);
+ document.getElementById('adv').innerHTML=adv.map(a=>`<li>${a}</li>`).join('');
+ draw({De:Deq,W,Ltr,Hd,rampL,hE,depthApex,floor,Lp,h});
+}
+function draw(o){
+ const {De,W,Ltr,Hd,rampL,hE,depthApex,floor,h}=o;
+ const left=0.6*W, totX=left+Ltr+0.5*W, up=hE+De*1.5, totY=up+floor;
+ const s=Math.min(840/totX,270/totY), x0=30, yG=20+up*s;
+ const X=x=>x0+(left+x)*s, Y=y=>yG-y*s;
+ const apexX=-0.25*W, apexY=-depthApex, fl=-floor;
+ const footX=apexX+rampL;
+ const hw=De/2, plumeBot=Y(apexY), spread=Math.tan(12*Math.PI/180)*(hE+depthApex);
+ const trenchR=X(Ltr);
+ let svg='';
+ svg+=`<rect x="${X(-left)}" y="${yG}" width="${(left+Ltr+0.5*W)*s}" height="${floor*s}" fill="none"/>`;
+ // ground
+ svg+=`<path d="M${X(-left-0.3*W)},${Y(0)} L${X(-left)},${Y(0)} L${X(-left)},${Y(fl)} L${trenchR},${Y(fl)} L${trenchR},${Y(0)} L${X(Ltr+0.5*W)},${Y(0)}" fill="none" stroke="var(--gnd)" stroke-width="3"/>`;
+ // plume
+ svg+=`<path d="M${X(-hw)},${Y(hE)} L${X(hw+spread)},${plumeBot} L${X(apexX)},${plumeBot} L${X(-hw-spread*0.2)},${Y(hE)} Z" fill="var(--plume)" opacity=".3"/>`;
+ svg+=`<path d="M${X(apexX)},${plumeBot} L${trenchR},${Y(fl)+8}" stroke="var(--plume)" stroke-width="2" stroke-dasharray="6 4"/>`;
+ // deflector
+ svg+=`<path d="M${X(-left)},${Y(fl)} L${X(-left)},${Y(apexY)} L${X(apexX)},${Y(apexY)} L${X(footX)},${Y(fl)} Z" fill="var(--wall)" opacity=".75"/>`;
+ // nozzle
+ svg+=`<rect x="${X(-hw)}" y="${Y(hE)-14}" width="${De*s}" height="14" fill="var(--wall)"/>`;
+ svg+=`<line x1="${X(-hw)}" x2="${X(-hw)}" y1="${Y(hE)-14}" y2="${Y(hE)-60}" stroke="var(--wall)" stroke-width="3"/><line x1="${X(hw)}" x2="${X(hw)}" y1="${Y(hE)-14}" y2="${Y(hE)-60}" stroke="var(--wall)" stroke-width="3"/>`;
+ const t=(x,y,a,txt,c)=>`<text x="${x}" y="${y}" text-anchor="${a}" font-size="12" fill="${c||'var(--mut)'}">${txt}</text>`;
+ svg+=t(X(0),Y(hE)-66,'middle','nozzle exit')+t(trenchR-4,Y(fl)-8,'end','trench length')+t(X(apexX)+4,Y(fl)+18,'start','deflector','var(--acc)')+t(X(-left)+4,Y(0)-6,'start','pad level');
+ document.getElementById('sv').innerHTML=svg;
+}
+document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',calc));
+calc();
+</script>
+</body>
+</html>
