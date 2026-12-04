@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Thrust Chamber Sizing Calculator</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#f6f5f1;--card:#fff;--ink:#1d1d1b;--mut:#6b6a64;--line:#dcdad2;--acc:#c2410c;--plume:#f59e0b;--wall:#334155}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--card:#1e2126;--ink:#ecebe6;--mut:#9a9890;--line:#33373d;--acc:#fb923c;--plume:#fbbf24;--wall:#94a3b8}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}p.sub{color:var(--mut);margin:0 0 18px}
+.grid{display:grid;grid-template-columns:300px 1fr;gap:16px}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 10px}
+label{display:block;font-size:13px;margin:9px 0 3px;color:var(--mut)}
+input,select{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=range]{padding:0}
+.row{display:flex;justify-content:space-between;align-items:baseline}
+.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.k{border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+.k b{display:block;font-size:19px;font-variant-numeric:tabular-nums}.k span{font-size:12px;color:var(--mut)}
+.k.hl b{color:var(--acc)}
+.svgwrap{overflow-x:auto}svg{width:100%;height:auto;min-width:520px;display:block}
+.state{display:inline-block;padding:2px 9px;border-radius:99px;background:var(--acc);color:#fff;font-size:12px;font-weight:600}
+.note{font-size:12px;color:var(--mut);margin-top:10px}
+.stack>*+*{margin-top:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>Thrust Chamber Sizing Calculator</h1>
+<p class="sub">Start from the exhaust plume state (exit pressure vs. ambient), get throat, exit, chamber and nozzle dimensions.</p>
+<div class="grid">
+<div class="card">
+<h2>Inputs</h2>
+<label>Target thrust (kN)</label><input id="F" type="number" value="5" step="any" min="0.01">
+<label>Chamber pressure (bar)</label><input id="Pc" type="number" value="30" step="any" min="1">
+<label>Chamber temperature (K)</label><input id="Tc" type="number" value="3200" step="any" min="500">
+<label>Specific heat ratio, &gamma;</label><input id="g" type="number" value="1.2" step="0.01" min="1.05" max="1.67">
+<label>Exhaust molar mass (g/mol)</label><input id="M" type="number" value="22" step="any" min="1">
+<label>Ambient pressure (bar)</label><input id="Pa" type="number" value="1.013" step="any" min="0">
+<label class="row"><span>Plume state: Pe / Pa</span><b id="rv">1.00</b></label>
+<input id="r" type="range" min="0.3" max="5" step="0.05" value="1">
+<div class="note" style="margin-top:2px">&lt;1 overexpanded (plume contracts) &middot; 1 ideal (parallel) &middot; &gt;1 underexpanded (plume bulges)</div>
+<label>Contraction ratio (Ac/At)</label><input id="cr" type="number" value="4" step="any" min="1.5">
+<label>Characteristic length L* (m)</label><input id="ls" type="number" value="1.0" step="any" min="0.1">
+<label>Nozzle contour</label>
+<select id="ct"><option value="bell">80% bell</option><option value="con">15&deg; conical</option></select>
+</div>
+<div class="stack">
+<div class="card"><h2>Results &middot; <span class="state" id="st"></span></h2><div class="out" id="out"></div>
+<div class="note">Ideal-gas, isentropic 1D flow, frozen composition, no losses. Use for first-pass sizing only.</div></div>
+<div class="card"><h2>Profile and plume (to scale)</h2><div class="svgwrap"><svg id="sv" viewBox="0 0 900 340"></svg></div></div>
+</div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id), g0=9.80665, Ru=8314.462;
+const pm=(M,g)=>{const a=Math.sqrt((g+1)/(g-1));return a*Math.atan(Math.sqrt((g-1)/(g+1)*(M*M-1)))-Math.atan(Math.sqrt(M*M-1))};
+const fmt=(x,d=2)=>isFinite(x)?(Math.abs(x)>=1000?x.toFixed(0):x.toPrecision(d+1)):'-';
+function calc(){
+ const F=+$('F').value*1e3,Pc=+$('Pc').value*1e5,Tc=+$('Tc').value,g=+$('g').value,M=+$('M').value,Pa=+$('Pa').value*1e5;
+ const rr=+$('r').value,cr=+$('cr').value,Ls=+$('ls').value,bell=$('ct').value==='bell';
+ $('rv').textContent=rr.toFixed(2);
+ const R=Ru/M, Pe=Math.max(rr*Pa,1e3);
+ if(Pe>=Pc*0.99){$('out').innerHTML='<div class="k"><b>-</b><span>Pe must be below Pc. Lower the ambient pressure or ratio.</span></div>';return}
+ const pr=Pe/Pc, Me=Math.sqrt(2/(g-1)*(Math.pow(1/pr,(g-1)/g)-1));
+ const eps=(1/Me)*Math.pow(2/(g+1)*(1+(g-1)/2*Me*Me),(g+1)/(2*(g-1)));
+ const Te=Tc/(1+(g-1)/2*Me*Me), ve=Me*Math.sqrt(g*R*Te);
+ const G=Math.sqrt(g)*Math.pow(2/(g+1),(g+1)/(2*(g-1))), cs=Math.sqrt(R*Tc)/G;
+ const Cf=G*Math.sqrt(2*g/(g-1)*(1-Math.pow(pr,(g-1)/g)))+(Pe-Pa)/Pc*eps;
+ const At=F/(Cf*Pc), Dt=2*Math.sqrt(At/Math.PI), De=Dt*Math.sqrt(eps), Dc=Dt*Math.sqrt(cr);
+ const mdot=Pc*At/cs, Isp=Cf*cs/g0;
+ const Lc=Ls/cr, Lconv=(Dc-Dt)/2/Math.tan(45*Math.PI/180);
+ const Lcone=(De-Dt)/2/Math.tan(15*Math.PI/180), Ln=bell?0.8*Lcone:Lcone;
+ const th=bell?8*Math.PI/180:15*Math.PI/180;
+ // plume boundary angle after exit: Prandtl-Meyer expansion/compression to ambient
+ let dnu=0;
+ if(Math.abs(rr-1)>0.01){
+  const Ma=Math.sqrt(2/(g-1)*(Math.pow(Pe/Pa,(g-1)/g)*(1+(g-1)/2*Me*Me)-1));
+  dnu=pm(Ma,g)-pm(Me,g);
+ }
+ const plumeAng=th+dnu; // radians, positive = diverging
+ const state=rr<0.99?'Overexpanded':rr>1.01?'Underexpanded':'Ideally expanded';
+ $('st').textContent=state;
+ const items=[['Throat dia.',Dt*1e3,'mm',1],['Exit dia.',De*1e3,'mm',1],['Chamber dia.',Dc*1e3,'mm',0],
+ ['Chamber length (cyl.)',Lc*1e3,'mm',0],['Converging length',Lconv*1e3,'mm',0],['Nozzle length',Ln*1e3,'mm',0],
+ ['Area ratio, &epsilon;',eps,'',1],['Exit Mach',Me,'',0],['Exit velocity',ve,'m/s',0],['Thrust coeff. Cf',Cf,'',0],
+ ['c*',cs,'m/s',0],['Isp (ideal)',Isp,'s',1],['Mass flow',mdot,'kg/s',0],['Exit pressure',Pe/1e5,'bar',0],
+ ['Plume lip angle',plumeAng*180/Math.PI,'&deg;',1]];
+ $('out').innerHTML=items.map(([l,v,u,h])=>`<div class="k${h?' hl':''}"><b>${fmt(v)} <small style="font-size:12px;font-weight:400">${u}</small></b><span>${l}</span></div>`).join('');
+ draw({Dt,De,Dc,Lc,Lconv,Ln,bell,plumeAng});
+}
+function draw(o){
+ const {Dt,De,Dc,Lc,Lconv,Ln,bell,plumeAng}=o, rt=Dt/2,re=De/2,rc=Dc/2;
+ const Lp=Ln*1.6, tot=Lc+Lconv+Ln+Lp;
+ // plume half-width at end
+ let rpEnd=re+Math.tan(Math.max(Math.min(plumeAng,1.2),-0.6))*Lp; rpEnd=Math.max(rpEnd,0.05*re);
+ const maxR=Math.max(rc,re,rpEnd)*1.08, s=Math.min(860/tot,150/maxR), cy=170, x0=20;
+ const X=x=>x0+x*s, Y=y=>cy-y*s, Y2=y=>cy+y*s;
+ const xc=Lc, xt=Lc+Lconv, xe=xt+Ln, xp=xe+Lp;
+ const cx=xt+Ln*0.18, cyy=rt+(re-rt)*0.6;
+ const wall=(Yf)=>`M${X(0)},${Yf(rc)} L${X(xc)},${Yf(rc)} L${X(xt)},${Yf(rt)} `+
+  (bell?`Q${X(cx)},${Yf(cyy)} ${X(xe)},${Yf(re)}`:`L${X(xe)},${Yf(re)}`);
+ const plume=`M${X(xe)},${Y(re)} L${X(xp)},${Y(rpEnd)} L${X(xp)},${Y2(rpEnd)} L${X(xe)},${Y2(re)} Z`;
+ $('sv').innerHTML=
+  `<path d="${plume}" fill="var(--plume)" opacity=".28"/>`+
+  `<path d="M${X(xe)},${Y(re)} L${X(xp)},${Y(rpEnd)} M${X(xe)},${Y2(re)} L${X(xp)},${Y2(rpEnd)}" stroke="var(--plume)" stroke-width="1.5" stroke-dasharray="5 4" fill="none"/>`+
+  `<line x1="${X(0)}" x2="${X(xp)}" y1="${cy}" y2="${cy}" stroke="var(--line)" stroke-dasharray="2 4"/>`+
+  `<path d="${wall(Y)}" fill="none" stroke="var(--wall)" stroke-width="3" stroke-linejoin="round"/>`+
+  `<path d="${wall(Y2)}" fill="none" stroke="var(--wall)" stroke-width="3" stroke-linejoin="round"/>`+
+  `<line x1="${X(0)}" x2="${X(0)}" y1="${Y(rc)}" y2="${Y2(rc)}" stroke="var(--wall)" stroke-width="3"/>`+
+  `<line x1="${X(xt)}" x2="${X(xt)}" y1="${Y(rt)}" y2="${Y2(rt)}" stroke="var(--acc)" stroke-width="1.5" stroke-dasharray="3 3"/>`+
+  `<text x="${X(xt)}" y="${Y2(rc)+22}" text-anchor="middle" font-size="12" fill="var(--acc)">throat</text>`+
+  `<text x="${X(xe)}" y="${Y2(re)+18}" text-anchor="middle" font-size="12" fill="var(--mut)">exit</text>`+
+  `<text x="${X(xp)-6}" y="${Y(rpEnd)-8}" text-anchor="end" font-size="12" fill="var(--mut)">plume boundary (approx.)</text>`;
+}
+document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',calc));
+calc();
+</script>
+</body>
+</html>
